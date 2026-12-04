@@ -1,0 +1,5 @@
+.env
+state.json
+results.jsonl
+__pycache__/
+*.pyc
