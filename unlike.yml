@@ -1,0 +1,86 @@
+name: Unlike Instagram posts
+
+# Runs the API unliker (unlike.py) in a GitHub-hosted container.
+# Manual only on purpose: the first run should be test-one, and only
+# after that checks out should real runs happen.
+#
+# Required repo secrets (Settings -> Secrets and variables -> Actions):
+#   IG_ACCESS_TOKEN  - long-lived Meta user access token with the
+#                      instagram_manage_engagement permission
+#   IG_USER_ID       - the Instagram user id the token belongs to
+#
+# Progress is saved back to the repo: state.json (resume state) and
+# results.jsonl (per-call log) are committed after every run, so the
+# next run picks up where the last one stopped.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to do"
+        type: choice
+        options:
+          - test-one
+          - dry-run
+          - run
+        default: test-one
+      targets:
+        description: "Targets CSV in the repo (used for dry-run and run)"
+        default: "unlike_targets.csv"
+      max-per-run:
+        description: "Max unlikes this run (0 = no cap; script paces at 150/hour)"
+        default: "100"
+
+concurrency:
+  group: insta-unliker
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  unlike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run unliker
+        run: |
+          case "${{ inputs.mode }}" in
+            test-one)
+              # Uses test_target.csv (a single still-liked post), NOT the
+              # main targets file — the 199 in unlike_targets.csv were
+              # already unliked in the browser.
+              python unlike.py --targets test_target.csv --test-one
+              ;;
+            dry-run)
+              python unlike.py --targets "${{ inputs.targets }}" --dry-run
+              ;;
+            run)
+              python unlike.py --targets "${{ inputs.targets }}" --max-per-run "${{ inputs.max-per-run }}"
+              ;;
+          esac
+
+      - name: Save progress back to the repo
+        if: always()
+        run: |
+          git config user.name "insta-unliker-bot"
+          git config user.email "insta-unliker-bot@users.noreply.github.com"
+          git add -f state.json results.jsonl || true
+          if git diff --cached --quiet; then
+            echo "No progress to save."
+          else
+            git commit -m "Save unlike progress [skip ci]"
+            git push
+          fi
