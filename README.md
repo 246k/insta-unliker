@@ -87,7 +87,7 @@ the endpoint is verified.
 
 1. Add two repo secrets (Settings → Secrets and variables → Actions):
    - `IG_ACCESS_TOKEN` — the long-lived user token (see Prerequisites).
-   - `IG_USER_ID` — `38937309` for @246kate.
+   - `IG_USER_ID` — `17841400759270608` for @246kate. (Note: `38937309` is a legacy short Instagram ID that the Graph API cannot load — the 17-digit ID is the one the API expects. Verified 2026-12-04: GET /17841400759270608 returns username 246kate.)
 2. Go to Actions → "Unlike Instagram posts" → Run workflow.
 3. First run: leave mode on `test-one`. It unlikes exactly one post
    from `test_target.csv` (a single still-liked post by an account
