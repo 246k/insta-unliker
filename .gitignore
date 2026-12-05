@@ -1,5 +1,7 @@
 .env
 state.json
 results.jsonl
+targets.csv
+unlike_targets_all.csv
 __pycache__/
 *.pyc
