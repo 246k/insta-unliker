@@ -1,17 +1,39 @@
 name: Unlike Instagram posts
 
 # Runs the API unliker (unlike.py) in a GitHub-hosted container.
-# Manual only on purpose: the first run should be test-one, and only
-# after that checks out should real runs happen.
+# Manual only for now (workflow_dispatch) — a schedule can be added
+# later, via the GitHub web UI (see the note at the bottom).
+#
+# Targets live in the repo ONLY as an encrypted blob, targets.csv.age
+# (openssl enc -aes-256-cbc -salt -pbkdf2 -md sha256). The workflow
+# decrypts it to targets.csv at runtime, runs the unliker, rewrites
+# targets.csv to drop rows already in state.json (done / skipped /
+# failed), and commits state.json plus the blob. The blob is only
+# re-encrypted when at least 10% of its rows were pruned in that run;
+# otherwise it stays as-is and state.json drives resume, so the repo
+# does not grow by ~12 MB on every run.
 #
 # Required repo secrets (Settings -> Secrets and variables -> Actions):
-#   IG_ACCESS_TOKEN  - long-lived Meta user access token with the
-#                      instagram_manage_engagement permission
-#   IG_USER_ID       - the Instagram user id the token belongs to
+#   IG_ACCESS_TOKEN     - long-lived Meta user access token with the
+#                         instagram_manage_engagement permission
+#   IG_USER_ID          - 17841400759270608 for @246kate
+#   TARGETS_PASSPHRASE  - passphrase for the targets.csv.age blob
+#   MAIL_USERNAME       - Gmail address the milestone email is sent from
+#   MAIL_PASSWORD       - Gmail app password for that address
+#   NOTIFY_EMAIL        - where the milestone email goes
 #
-# Progress is saved back to the repo: state.json (resume state) and
-# results.jsonl (per-call log) are committed after every run, so the
-# next run picks up where the last one stopped.
+# Milestone: when total unlikes (541 done in the browser + len(state.json
+# "done")) reach 10,000, one email is sent ("Instagram unlike: 10,000
+# done") and milestone_10000_emailed is recorded in state.json so it
+# never repeats. If the send fails, no marker is recorded and the next
+# run tries again.
+#
+# Progress saved back to the repo: state.json and targets.csv.age.
+# results.jsonl is NOT committed (local run artifact only; the Actions
+# run log is the audit trail).
+#
+# NOTE: this file can only be updated via the GitHub web UI. The
+# connected GitHub App cannot write .github/workflows/ files.
 
 on:
   workflow_dispatch:
@@ -20,13 +42,9 @@ on:
         description: "What to do"
         type: choice
         options:
-          - test-one
           - dry-run
           - run
-        default: test-one
-      targets:
-        description: "Targets CSV in the repo (used for dry-run and run)"
-        default: "unlike_targets.csv"
+        default: dry-run
       max-per-run:
         description: "Max unlikes this run (0 = no cap; script paces at 150/hour)"
         default: "100"
@@ -55,29 +73,123 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Decrypt targets
+        env:
+          TARGETS_PASSPHRASE: ${{ secrets.TARGETS_PASSPHRASE }}
+        run: |
+          if [ -z "$TARGETS_PASSPHRASE" ]; then
+            echo "::error::TARGETS_PASSPHRASE secret is not set. Add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ ! -f targets.csv.age ]; then
+            echo "::error::targets.csv.age not found in the repo. Build the targets CSV, encrypt it (see README), and upload the blob first."
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -salt -pbkdf2 -md sha256 \
+            -in targets.csv.age -out targets.csv -pass env:TARGETS_PASSPHRASE
+
       - name: Run unliker
+        id: unliker
         run: |
           case "${{ inputs.mode }}" in
-            test-one)
-              # Uses test_target.csv (a single still-liked post), NOT the
-              # main targets file — the 199 in unlike_targets.csv were
-              # already unliked in the browser.
-              python unlike.py --targets test_target.csv --test-one
-              ;;
             dry-run)
-              python unlike.py --targets "${{ inputs.targets }}" --dry-run
+              python unlike.py --targets targets.csv --dry-run
               ;;
             run)
-              python unlike.py --targets "${{ inputs.targets }}" --max-per-run "${{ inputs.max-per-run }}"
+              python unlike.py --targets targets.csv --max-per-run "${{ inputs.max-per-run }}"
               ;;
           esac
+
+      - name: Send 10,000-unlike email
+        id: milestone-mail
+        if: steps.unliker.outputs.milestone_reached == 'true'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "Instagram unlike: 10,000 done"
+          to: ${{ secrets.NOTIFY_EMAIL }}
+          from: ${{ secrets.MAIL_USERNAME }}
+          body: |
+            The Instagram unlike job just passed 10,000 unlikes.
+
+            Total unliked so far: ${{ steps.unliker.outputs.milestone_total }} (541 in the browser + the rest via the API)
+            Date: ${{ steps.unliker.outputs.milestone_date }}
+
+            The job keeps running until the targets list is empty.
+
+      - name: Record milestone in state
+        if: steps.milestone-mail.outcome == 'success'
+        run: |
+          python - <<'EOF'
+          import json
+          from datetime import date
+          with open('state.json') as f:
+              s = json.load(f)
+          s['milestone_10000_emailed'] = date.today().isoformat()
+          with open('state.json', 'w') as f:
+              json.dump(s, f, indent=2)
+          print('Milestone marker recorded in state.json')
+          EOF
+
+      - name: Prune completed targets and re-encrypt
+        if: always()
+        env:
+          TARGETS_PASSPHRASE: ${{ secrets.TARGETS_PASSPHRASE }}
+        run: |
+          if [ ! -f targets.csv ]; then
+            echo "No targets.csv to prune (decrypt must have failed) — skipping."
+            exit 0
+          fi
+          BEFORE=$(wc -l < targets.csv)
+          python - <<'EOF'
+          import csv, json
+          done = set()
+          try:
+              with open('state.json') as f:
+                  s = json.load(f)
+              done |= set(s.get('done', []))
+              done |= set(s.get('skipped', {}))
+              done |= set(s.get('failed', {}))
+          except FileNotFoundError:
+              pass
+          with open('targets.csv', newline='') as f:
+              reader = csv.DictReader(f)
+              fields = reader.fieldnames
+              rows = [r for r in reader
+                      if (r.get('media_id') or '').strip() not in done]
+          with open('targets.csv', 'w', newline='') as f:
+              w = csv.DictWriter(f, fieldnames=fields)
+              w.writeheader()
+              w.writerows(rows)
+          print(f"Pruned targets.csv to {len(rows)} remaining rows.")
+          EOF
+          AFTER=$(wc -l < targets.csv)
+          PRUNED=$((BEFORE - AFTER))
+          # Re-encrypt only when at least 10% of rows were pruned. Otherwise
+          # the blob stays as-is and state.json (committed every run) drives
+          # resume — the script already skips done/skipped/failed rows.
+          # Re-encrypting on every run would commit a fresh ~12 MB blob each
+          # time and bloat the repo over hundreds of runs.
+          if [ "$PRUNED" -eq 0 ]; then
+            echo "Nothing pruned — keeping the existing encrypted blob."
+          elif [ $((PRUNED * 10)) -lt "$BEFORE" ]; then
+            echo "Pruned only $PRUNED rows (<10%) — keeping the existing encrypted blob; state.json drives resume."
+          else
+            openssl enc -aes-256-cbc -salt -pbkdf2 -md sha256 \
+              -in targets.csv -out targets.csv.age -pass env:TARGETS_PASSPHRASE
+          fi
+          rm -f targets.csv
 
       - name: Save progress back to the repo
         if: always()
         run: |
           git config user.name "insta-unliker-bot"
           git config user.email "insta-unliker-bot@users.noreply.github.com"
-          git add -f state.json results.jsonl || true
+          git add -f state.json targets.csv.age || true
           if git diff --cached --quiet; then
             echo "No progress to save."
           else
