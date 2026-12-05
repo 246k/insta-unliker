@@ -79,6 +79,37 @@ parameter carrying the media id is `media_id` in this script
 (`MEDIA_PARAM` in `unlike.py`). If the reference shows a different
 name, change that one constant.
 
+## GitHub Actions (run it in the cloud)
+
+`.github/workflows/unlike.yml` runs the script on a GitHub-hosted
+runner. No cron is configured yet — runs are manual on purpose until
+the endpoint is verified.
+
+1. Add two repo secrets (Settings → Secrets and variables → Actions):
+   - `IG_ACCESS_TOKEN` — the long-lived user token (see Prerequisites).
+   - `IG_USER_ID` — `38937309` for @246kate.
+2. Go to Actions → "Unlike Instagram posts" → Run workflow.
+3. First run: leave mode on `test-one`. It unlikes exactly one post
+   from `test_target.csv` (a single still-liked post by an account
+   Kate doesn't follow — the 199 in `unlike_targets.csv` were already
+   unliked in the browser, so they are not used for the test). Then
+   check in the Instagram app that the like is actually gone.
+4. Real runs: mode `run`, pick the targets CSV, set `max-per-run`
+   (default 100, ~40 minutes at 150/hour). Each run commits
+   `state.json` and `results.jsonl` back to the repo, so the next run
+   resumes where the last one stopped — re-running never repeats work.
+   `dry-run` lists what a run would do without calling anything.
+
+Notes:
+- The token lasts 60 days. When a run starts failing with auth
+  errors, generate a fresh long-lived token and update the secret.
+- Once `test-one` passes, a schedule can be added to the workflow
+  (e.g. a daily run with `max-per-run: 100`) — or keep triggering it
+  by hand.
+- Before a real bulk run, replace `unlike_targets.csv` with the full
+  targets list (all liked posts filtered against the following list);
+  the 199 in the file now are already done.
+
 ## Files
 
 - `unlike.py` — the unliker. Reads a targets CSV, calls
@@ -87,4 +118,6 @@ name, change that one constant.
   `state.json` / `results.jsonl`.
 - `unlike_targets.csv` — the first 199 targets (most recent 200 liked
   posts minus the 1 from an account she follows).
+- `test_target.csv` — one still-liked post, used only by the
+  Actions `test-one` run.
 - `.env.example`, `requirements.txt` (`requests` only).
