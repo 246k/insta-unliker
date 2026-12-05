@@ -1,0 +1,23 @@
+name: Purge like-list files from history (one-time)
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install git-filter-repo
+        run: pip install git-filter-repo
+      - name: Rewrite history and force-push
+        run: |
+          git config user.name "246k"
+          git config user.email "26233363+246k@users.noreply.github.com"
+          git filter-repo --invert-paths --path unlike_targets.csv --path test_target.csv --path results.jsonl --path state.json --force
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/246k/insta-unliker.git"
+          git push --force origin main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
